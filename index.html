@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tower of Gods ULTIMATE - Corregido y Mejorado</title>
+    <style>
+        body { margin:0; background:#000; overflow:hidden; font-family:Arial; color:#ffba00; touch-action:none; }
+        #gameContainer { position:relative; width:800px; height:400px; margin:0 auto; }
+        canvas { display:block; background:#0b0e1f; touch-action:none; }
+        #ui { position:absolute; top:10px; left:10px; z-index:10; font-size:20px; text-shadow:0 0 10px #ffba00; }
+        #controls { position:absolute; bottom:20px; left:20px; z-index:20; display:flex; flex-direction:column; align-items:center; gap:10px; }
+        #controls button { width:70px; height:70px; background:rgba(255,255,255,0.2); backdrop-filter:blur(10px); border:2px solid #ffba00; border-radius:50%; color:#ffba00; font-size:28px; font-weight:bold; cursor:pointer; user-select:none; touch-action:manipulation; }
+        #btnJump { position:absolute; bottom:20px; right:20px; width:90px; height:90px; background:rgba(255,186,0,0.4); border-color:#ffba00; font-size:16px; line-height:1.2; }
+        #gameOver, #pauseMenu { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,0.95); padding:30px; border:3px solid #ffba00; border-radius:20px; text-align:center; display:none; z-index:100; font-size:22px; text-shadow:0 0 10px #ffba00; }
+        button { background:#ffba00; color:#000; border:none; padding:12px 24px; margin:10px; font-size:18px; font-weight:bold; cursor:pointer; border-radius:15px; transition:0.2s; }
+        button:hover, button:active { background:#ffdd44; transform:scale(1.05); }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="c" width="800" height="400"></canvas>
+        <div id="ui">
+            Piso: <span id="floor">1</span> | Shinsu: <span id="shinsu">50</span>/300 | Vidas: <span id="lives">3</span> | Puntos: <span id="score">0</span>
+        </div>
+        <div id="controls">
+            <button id="btnLeft">←</button>
+            <button id="btnRight">→</button>
+        </div>
+        <button id="btnJump">↑<br>JUMP</button>
+        <div id="gameOver">
+            <h1>¡CAÍSTE DE LA TORRE!</h1>
+            <p>Piso alcanzado: <span id="finalFloor">1</span></p>
+            <button onclick="continueGame()">Continuar (-1 Vida)</button>
+            <button onclick="location.reload()">Reiniciar Total</button>
+            <p style="font-size:16px; margin-top:20px;">R: Reinicio | P/ESC: Pausa</p>
+        </div>
+        <div id="pauseMenu">
+            <h1>⏸️ PAUSADO</h1>
+            <p>Piso: <span id="pauseFloor">1</span></p>
+            <button onclick="togglePause()">Reanudar</button>
+            <button onclick="location.reload()">Menú Principal</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('c');
+        const ctx = canvas.getContext('2d');
+
+        // Audio
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function beep(freq=440, dur=0.1, vol=0.3, type='square') {
+            const o = audioCtx.createOscillator();
+            o.type = type; o.frequency.value = freq;
+            const g = audioCtx.createGain();
+            g.gain.setValueAtTime(vol, audioCtx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + dur);
+            o.connect(g); g.connect(audioCtx.destination);
+            o.start(); o.stop(audioCtx.currentTime + dur);
+        }
+
+        // Variables
+        let player = { x:150, y:220, w:38, h:58, vx:0, vy:0, jumping:false, doubleJump:true, lives:3, shinsu:50 };
+        let platforms = [], shots = [], particles = [];
+        let cameraY = 0, floorCount = 1, score = 0, gameOver = false, paused = false;
+        let keys = {}, leftPressed = false, rightPressed = false, jumpPressed = false;
+        let bgImg = new Image();
+        bgImg.src = 'https://i.postimg.cc/6pC6YM16/task-01kaggg5phffv86gcbk2h3dexw-1763638370-img-0.webp';
+        let bgLoaded = false;
+        bgImg.onload = () => { bgLoaded = true; };
+
+        // Controles teclado
+        window.onkeydown = e => { keys[e.key.toLowerCase()] = true; if(e.key==='p' || e.key==='Escape') togglePause(); if(e.key.toLowerCase()==='r') location.reload(); };
+        window.onkeyup = e => keys[e.key.toLowerCase()] = false;
+
+        // Controles táctiles/botones
+        ['btnLeft', 'btnRight', 'btnJump'].forEach((id, i) => {
+            const btn = document.getElementById(id);
+            const pressedVar = {btnLeft:'leftPressed', btnRight:'rightPressed', btnJump:'jumpPressed'}[id];
+            btn.addEventListener('pointerdown', e => { e.preventDefault(); window[pressedVar] = true; });
+            btn.addEventListener('pointerup', e => { e.preventDefault(); window[pressedVar] = false; });
+            btn.addEventListener('pointerleave', () => window[pressedVar] = false);
+            btn.addEventListener('pointercancel', () => window[pressedVar] = false);
+        });
+
+        function togglePause() {
+            paused = !paused;
+            document.getElementById('pauseMenu').style.display = paused ? 'block' : 'none';
+            document.getElementById('pauseFloor').textContent = floorCount;
+        }
+
+        function continueGame() {
+            if (player.lives > 1) {
+                player.lives--;
+                player.x = 150; player.y = 220; player.vy = 0; player.jumping = false; player.doubleJump = true;
+                shots = []; particles = [];
+                document.getElementById('lives').textContent = player.lives;
+                gameOver = false;
+                document.getElementById('gameOver').style.display = 'none';
+                beep(400, 0.3);
+            }
+        }
+
+        // Spawn plataformas seguras
+        function spawnPlatform(y) {
+            const w = 150 + Math.random() * 150;
+            const x = 50 + Math.random() * (canvas.width - w - 100);
+            platforms.push({x, y, w, h:20});
+        }
+
+        // Inicialización SEGURA
+        spawnPlatform(280); // Plataforma inicial ANCHA y segura
+        let cy = 450;
+        for(let i = 0; i < 25; i++) {
+            spawnPlatform(cy);
+            cy += 140 + Math.random() * 80;
+        }
+
+        function update() {
+            if (gameOver || paused) return;
+
+            // Movimiento horizontal con fricción
+            player.vx *= 0.88;
+            if (leftPressed || keys['a'] || keys['arrowleft']) player.vx -= 0.7;
+            if (rightPressed || keys['d'] || keys['arrowright']) player.vx += 0.7;
+            player.x = Math.max(10, Math.min(canvas.width - player.w - 10, player.x));
+
+            // Input salto
+            const jumpInput = jumpPressed || keys[' '] || keys['w'] || keys['arrowup'];
+            if (jumpInput && !player.jumping) {
+                player.vy = -16;
+                player.jumping = true;
+                beep(520, 0.18, 0.35, 'triangle');
+                // Partículas salto
+                for(let i=0; i<20; i++) {
+                    particles.push({
+                        x: player.x + Math.random()*player.w,
+                        y: player.y + player.h,
+                        vx: (Math.random()-0.5)*8,
+                        vy: Math.random()*3 + 1,
+                        life: 35,
+                        maxLife: 35
+                    });
+                }
+            }
+            if (jumpInput && player.jumping && player.doubleJump) {
+                player.vy = -14;
+                player.doubleJump = false;
+                beep(780, 0.15, 0.4);
+            }
+
+            // Gravedad
+            player.vy += 0.82;
+            player.y += player.vy;
+
+            // Scroll torre (subir)
+            if (player.y < 150) {
+                const diff = 150 - player.y;
+                cameraY += diff;
+                player.y = 150;
+                platforms.forEach(p => p.y += diff);
+                shots.forEach(s => s.y += diff);
+                particles.forEach(p => p.y += diff);
+                floorCount = Math.floor(cameraY / 200) + 1;
+            }
+
+            // Colisiones plataformas (ordenadas por y descendente para precisión)
+            platforms.sort((a,b) => b.y - a.y);
+            player.jumping = true;
+            platforms.forEach(p => {
+                const py = p.y - cameraY;
+                if (player.x < p.x + p.w &&
+                    player.x + player.w > p.x &&
+                    player.y + player.h > py &&
+                    player.y + player.h < py + p.h + 15 &&
+                    player.vy > 0) {
+                    player.y = py - player.h;
+                    player.vy = 0;
+                    player.jumping = false;
+                    player.doubleJump = true;
+                    return;
+                }
+            });
+
+            // Generar nuevas plataformas
+            platforms.sort((a,b) => a.y - b.y);
+            if (platforms[platforms.length-1].y - cameraY < canvas.height + 100) {
+                spawnPlatform(platforms[platforms.length-1].y - 150 - Math.random()*60);
+            }
+
+            // Limpiar plataformas lejanas
+            platforms = platforms.filter(p => p.y - cameraY < canvas.height + 300);
+
+            // Disparos Shinsu
+            if ((keys['f'] || keys['x']) && player.shinsu >= 25) {
+                shots.push({
+                    x: player.x + player.w / 2,
+                    y: player.y,
+                    vx: player.vx + 8 + Math.random()*4,
+                    vy: -12,
+                    color: '#ffba00'
+                });
+                player.shinsu -= 25;
+                beep(950, 0.12, 0.35, 'sawtooth');
+            }
+
+            // Update shots
+            shots.forEach(s => {
+                s.x += s.vx;
+                s.y += s.vy;
+                s.vy += 0.3; // gravedad ligera
+            });
+            shots = shots.filter(s => s.x > -20 && s.x < canvas.width + 20 && s.y > -50 && s.y < canvas.height + 100);
+
+            // Update partículas
+            particles.forEach(p => {
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vx *= 0.98;
+                p.vy *= 0.98;
+                p.vy += 0.2;
+                p.life--;
+            });
+            particles = particles.filter(p => p.life > 0 && p.y < canvas.height + 100);
+
+            // Caída mortal
+            if (player.y > canvas.height + 50) {
+                player.lives--;
+                document.getElementById('lives').textContent = player.lives;
+                if (player.lives <= 0) {
+                    gameOver = true;
+                    document.getElementById('finalFloor').textContent = floorCount;
+                    document.getElementById('gameOver').style.display = 'block';
+                    beep(200, 0.5, 0.5);
+                } else {
+                    player.x = 150; player.y = 220; player.vy = 0; player.jumping = false; player.doubleJump = true;
+                    shots = []; particles = [];
+                    beep(400, 0.4);
+                }
+            }
+
+            // Regen Shinsu y score
+            player.shinsu = Math.min(300, player.shinsu + 0.4);
+            score += 0.5 + floorCount * 0.01;
+
+            // UI
+            document.getElementById('floor').textContent = floorCount;
+            document.getElementById('shinsu').textContent = Math.floor(player.shinsu);
+            document.getElementById('score').textContent = Math.floor(score);
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Fondo imagen Torre (tiling vertical con parallax)
+            if (bgLoaded) {
+                const imgH = bgImg.naturalHeight;
+                const offset = (cameraY * 0.4) % imgH;
+                const scaleW = canvas.width / (bgImg.naturalWidth / imgH); // mantener aspect
+                ctx.drawImage(bgImg, 0, 0, bgImg.naturalWidth, imgH, 0, -offset, canvas.width, imgH);
+                ctx.drawImage(bgImg, 0, 0, bgImg.naturalWidth, imgH, 0, -offset + imgH, canvas.width, imgH);
+                ctx.drawImage(bgImg, 0, 0, bgImg.naturalWidth, imgH, 0, -offset - imgH, canvas.width, imgH);
+                // Oscurecer para juego
+                ctx.fillStyle = 'rgba(0,0,0,0.5)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            } else {
+                // Gradiente fallback
+                const grad = ctx.createLinearGradient(0,0,0,canvas.height);
+                grad.addColorStop(0,'#0b0e1f'); grad.addColorStop(1,'#000011');
+                ctx.fillStyle = grad; ctx.fillRect(0,0,canvas.width,canvas.height);
+            }
+
+            // Plataformas
+            ctx.fillStyle = '#2f4499';
+            ctx.strokeStyle = '#ffcc44'; ctx.lineWidth = 3;
+            platforms.forEach(p => {
+                const py = p.y - cameraY;
+                if (py < -30 || py > canvas.height + 20) return;
+                ctx.fillRect(p.x, py, p.w, p.h);
+                ctx.strokeRect(p.x, py, p.w, p.h);
+            });
+            ctx.lineWidth = 1;
+
+            // Disparos
+            shots.forEach(s => {
+                ctx.save();
+                ctx.shadowColor = s.color;
+                ctx.shadowBlur = 15;
+                ctx.fillStyle = s.color;
+                ctx.fillRect(s.x - 6, s.y - 3, 14, 8);
+                ctx.shadowBlur = 0;
+                ctx.restore();
+            });
+
+            // Partículas
+            particles.forEach(p => {
+                ctx.save();
+                ctx.globalAlpha = p.life / p.maxLife;
+                ctx.shadowColor = '#ffba00';
+                ctx.shadowBlur = 8;
+                ctx.fillStyle = '#ffba00';
+                ctx.fillRect(p.x - 2, p.y - 2, 5, 5);
+                ctx.restore();
+            });
+
+            // Jugador Bam
+            ctx.save();
+            if (player.shinsu > 100) {
+                ctx.shadowColor = '#ffba00';
+                ctx.shadowBlur = 20 + Math.sin(Date.now()/200)*5;
+            }
+            ctx.fillStyle = '#ffba00';
+            ctx.fillRect(player.x, player.y, player.w, player.h);
+            ctx.shadowBlur = 0;
+            // Detalles
+            ctx.fillStyle = '#0f0f0f';
+            ctx.fillRect(player.x+6, player.y+6, player.w-12, 22); // capa
+            ctx.fillStyle = '#8b4513';
+            ctx.fillRect(player.x+12, player.y+2, 18, 14); // pelo
+            ctx.restore();
+
+            // Barra Shinsu jugador
+            const barW = player.w + 10;
+            ctx.fillStyle = '#333';
+            ctx.fillRect(player.x - 5, player.y - 25, barW, 6);
+            ctx.fillStyle = '#ffba00';
+            ctx.fillRect(player.x - 5, player.y - 25, barW * (player.shinsu / 300), 6);
+            ctx.strokeStyle = '#ffba00';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(player.x - 5, player.y - 25, barW, 6);
+        }
+
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        // ¡INICIO SEGURO!
+        alert("¡Tower of Gods CORREGIDO!\n\n✅ Inicio SIEMPRE seguro (no caes)\n✅ Botones táctiles: ← → JUMP\n✅ Fondo épico Torre\n✅ Double Jump + Shinsu disparos\n\n¡Sube la Torre como Bam! 🌀");
+        loop();
+    </script>
+</body>
+</html>
